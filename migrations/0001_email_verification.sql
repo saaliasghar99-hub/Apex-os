@@ -1,6 +1,9 @@
 -- APEX OS email verification
 ALTER TABLE users ADD COLUMN email_verified INTEGER NOT NULL DEFAULT 0;
 
+-- Existing accounts predate email verification; preserve their current access.
+UPDATE users SET email_verified = 1;
+
 CREATE TABLE email_verification_tokens (
   id TEXT PRIMARY KEY NOT NULL,
   user_id TEXT NOT NULL,
