@@ -14,87 +14,57 @@ type Database = {
 
 export async function POST(request: Request) {
   try {
-    const body = (await request.json()) as {
-      username?: unknown;
-      password?: unknown;
-    };
-
+    const body = (await request.json()) as { username?: unknown; password?: unknown };
     const username = String(body.username ?? "").trim();
     const password = String(body.password ?? "");
 
     if (!username || !password) {
-      return NextResponse.json(
-        { error: "نام کاربری و رمز عبور الزامی هستند." },
-        { status: 400 }
-      );
+      return NextResponse.json({ error: "نام کاربری و رمز عبور الزامی هستند." }, { status: 400 });
     }
 
     const { env } = await getCloudflareContext({ async: true });
-
     const DB = (env as { DB: Database }).DB;
-
-    const user = await DB
-      .prepare(
-        `SELECT id, username, email, password_hash, display_name
-         FROM users
-         WHERE username = ?
-         LIMIT 1`
-      )
-      .bind(username)
-      .first<{
-        id: string;
-        username: string;
-        email: string;
-        password_hash: string;
-        display_name: string | null;
-      }>();
+    const user = await DB.prepare(
+      `SELECT id, username, email, password_hash, display_name, email_verified
+       FROM users WHERE username = ? LIMIT 1`
+    ).bind(username).first<{
+      id: string;
+      username: string;
+      email: string;
+      password_hash: string;
+      display_name: string | null;
+      email_verified: number;
+    }>();
 
     if (!user) {
-      return NextResponse.json(
-        { error: "نام کاربری یا رمز عبور اشتباه است." },
-        { status: 401 }
-      );
+      return NextResponse.json({ error: "نام کاربری یا رمز عبور اشتباه است." }, { status: 401 });
     }
 
     const [salt, storedHash] = user.password_hash.split(":");
-
     if (!salt || !storedHash) {
-      return NextResponse.json(
-        { error: "اطلاعات رمز عبور این حساب معتبر نیست." },
-        { status: 500 }
-      );
+      return NextResponse.json({ error: "اطلاعات رمز عبور این حساب معتبر نیست." }, { status: 500 });
     }
 
     const calculatedHash = scryptSync(password, salt, 64);
     const storedHashBuffer = Buffer.from(storedHash, "hex");
+    if (storedHashBuffer.length !== calculatedHash.length || !timingSafeEqual(calculatedHash, storedHashBuffer)) {
+      return NextResponse.json({ error: "نام کاربری یا رمز عبور اشتباه است." }, { status: 401 });
+    }
 
-    if (
-      storedHashBuffer.length !== calculatedHash.length ||
-      !timingSafeEqual(calculatedHash, storedHashBuffer)
-    ) {
+    if (user.email_verified !== 1) {
       return NextResponse.json(
-        { error: "نام کاربری یا رمز عبور اشتباه است." },
-        { status: 401 }
+        { error: "ابتدا ایمیل خود را تأیید کنید. در صورت نیاز می‌توانید لینک تأیید را دوباره ارسال کنید.", code: "EMAIL_NOT_VERIFIED" },
+        { status: 403 }
       );
     }
 
-    // ساخت Session
     const sessionId = crypto.randomUUID();
+    const expiresAt = Math.floor(Date.now() / 1000) + 60 * 60 * 24 * 30;
+    await DB.prepare(
+      "INSERT INTO sessions (id, user_id, expires_at) VALUES (?, ?, ?)"
+    ).bind(sessionId, user.id, expiresAt).run();
 
-    const expiresAt =
-      Math.floor(Date.now() / 1000) + 60 * 60 * 24 * 30;
-
-    await DB
-      .prepare(
-        `INSERT INTO sessions (id, user_id, expires_at)
-         VALUES (?, ?, ?)`
-      )
-      .bind(sessionId, user.id, expiresAt)
-      .run();
-
-    // ذخیره Session در Cookie
     const cookieStore = await cookies();
-
     cookieStore.set("apex_session", sessionId, {
       httpOnly: true,
       secure: true,
@@ -115,10 +85,6 @@ export async function POST(request: Request) {
     });
   } catch (error) {
     console.error("LOGIN_ERROR:", error);
-
-    return NextResponse.json(
-      { error: "خطایی هنگام ورود رخ داد." },
-      { status: 500 }
-    );
+    return NextResponse.json({ error: "خطایی هنگام ورود رخ داد." }, { status: 500 });
   }
 }
